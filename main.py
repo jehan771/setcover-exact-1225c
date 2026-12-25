@@ -1,227 +1,226 @@
+import os
 import sys
+sys.setrecursionlimit(10000)
 
 
-def solve_case(U, masks):
+def solve_one(U, masks):
     full = (1 << U) - 1
-    sets = list({m for m in masks if m})
+    seen = set()
+    uniq = []
     union = 0
-    for s in sets:
-        union |= s
+    for m in masks:
+        if m and m not in seen:
+            seen.add(m)
+            uniq.append(m)
+            union |= m
     if union != full:
         return -1
-    # Relabel elements by (degree, union-of-covering-sets size) ascending:
-    # the lowest uncovered bit is then the most constrained element, which
-    # is both the branch element and the first packing element.
+    if full in seen:
+        return 1
+    # Relabel elements by (degree, union size of covering subsets)
+    # ascending, so the lowest bit is the most constrained element.
     deg = [0] * U
-    uni0 = [0] * U
-    for s in sets:
-        m = s
-        while m:
-            b = m & -m
-            e = b.bit_length() - 1
+    union_cover = [0] * U
+    for m in uniq:
+        mm = m
+        while mm:
+            lsb = mm & -mm
+            e = lsb.bit_length() - 1
             deg[e] += 1
-            uni0[e] |= s
-            m ^= b
-    order = sorted(range(U), key=lambda e: (deg[e], uni0[e].bit_count()))
-    newbit = [0] * U
-    for np_, e in enumerate(order):
-        newbit[e] = 1 << np_
-    relabeled = []
-    for s in sets:
-        m = s
-        r = 0
-        while m:
-            b = m & -m
-            r |= newbit[b.bit_length() - 1]
-            m ^= b
-        relabeled.append(r)
-    sets = relabeled
-    # Drop dominated subsets (subset of a strictly larger subset).
-    sets.sort(key=int.bit_count, reverse=True)
+            union_cover[e] |= m
+            mm ^= lsb
+    order = sorted(range(U), key=lambda e: (deg[e], union_cover[e].bit_count()))
+    pos = [0] * U
+    for new, old in enumerate(order):
+        pos[old] = new
+    remapped = []
+    for m in uniq:
+        nm = 0
+        mm = m
+        while mm:
+            lsb = mm & -mm
+            nm |= 1 << pos[lsb.bit_length() - 1]
+            mm ^= lsb
+        remapped.append(nm)
+    uniq = remapped
+    # Drop dominated subsets: a subset of another subset is never needed.
+    uniq.sort(key=lambda m: -m.bit_count())
     kept = []
-    i = 0
-    n = len(sets)
-    while i < n:
-        j = i
-        z = sets[i].bit_count()
-        while j < n and sets[j].bit_count() == z:
-            j += 1
-        base = len(kept)
-        for s in sets[i:j]:
-            for ti in range(base):
-                if s & kept[ti] == s:
-                    break
-            else:
-                kept.append(s)
-        i = j
-    sets = kept
-    sizes = [s.bit_count() for s in sets]
-    pref = [0]
-    for z in sizes:
-        pref.append(pref[-1] + z)
-    elem = [[] for _ in range(U)]
-    uni = [0] * U
-    for s in sets:
-        m = s
-        while m:
-            b = m & -m
-            e = b.bit_length() - 1
-            elem[e].append(s)
-            uni[e] |= s
-            m ^= b
-    # Greedy upper bound (sets are size-descending, so scans break early).
-    unc = full
-    ub = 0
-    while unc:
-        pc = unc.bit_count()
-        best = 0
-        bc = -1
-        for s, z in zip(sets, sizes):
-            if z <= bc:
+    for m in uniq:
+        for k in kept:
+            if m & k == m:
                 break
-            v = (s & unc).bit_count()
-            if v > bc:
-                bc = v
-                best = s
-                if bc == pc:
-                    break
-        unc &= ~best
+        else:
+            kept.append(m)
+    masks = kept
+    # compat[e]: elements sharing some kept subset with e (packing bound).
+    # Dominated subsets add nothing: each is contained in a kept subset.
+    compat = [0] * U
+    for m in masks:
+        mm = m
+        while mm:
+            lsb = mm & -mm
+            compat[lsb.bit_length() - 1] |= m
+            mm ^= lsb
+    # Greedy upper bound: repeatedly take max new coverage.
+    uncovered = full
+    ub = 0
+    while uncovered:
+        best = 0
+        best_gain = -1
+        for m in masks:
+            gain = (m & uncovered).bit_count()
+            if gain > best_gain:
+                best_gain = gain
+                best = m
+        uncovered &= ~best
         ub += 1
-    # Lower bound: size-sum bound and greedy element packings (both ends).
-    lb = 0
-    while pref[lb] < U:
+    # Size-sum lower bound from the largest subset sizes.
+    sizes = sorted((m.bit_count() for m in masks), reverse=True)
+    prefix = [0]
+    for s in sizes:
+        prefix.append(prefix[-1] + s)
+    lb = 1
+    while prefix[lb] < U:
         lb += 1
-    cand = full
-    c = 0
-    while cand:
-        c += 1
-        cand &= ~uni[(cand & -cand).bit_length() - 1]
-    if c > lb:
-        lb = c
-    cand = full
-    c = 0
-    while cand:
-        c += 1
-        cand &= ~uni[cand.bit_length() - 1]
-    if c > lb:
-        lb = c
+    # Packing lower bound: greedily pick pairwise-incompatible elements
+    # (no subset covers two of them) from both ends; each needs its own
+    # subset.
+    for from_high in (False, True):
+        u = full
+        c = 0
+        while u:
+            e = u.bit_length() - 1 if from_high else (u & -u).bit_length() - 1
+            c += 1
+            u &= ~compat[e]
+        if c > lb:
+            lb = c
     if lb >= ub:
         return ub
-    failed = {}
+    # Subsets covering each element.
+    cover = [[] for _ in range(U)]
+    for m in masks:
+        mm = m
+        while mm:
+            lsb = mm & -mm
+            cover[lsb.bit_length() - 1].append(m)
+            mm ^= lsb
 
-    def build(e, unc, need):
-        br = []
-        seen = []
-        bi = 0
-        bv = -1
-        for s in elem[e]:
-            f = s & unc
-            if f in seen:
-                continue
-            seen.append(f)
-            v = f.bit_count()
-            if v >= need:
-                if v > bv:
-                    bv = v
-                    bi = len(br)
-                br.append(f)
-        if bi:
-            br[0], br[bi] = br[bi], br[0]
-        return br
+    memo = {}
 
-    def dfs(unc, k, uni=uni, pref=pref, failed=failed):
+    def candidates(e, unc, min_gain):
+        effs = []
+        seen_eff = set()
+        for m in cover[e]:
+            eff = m & unc
+            if eff not in seen_eff:
+                seen_eff.add(eff)
+                if eff.bit_count() >= min_gain:
+                    effs.append(eff)
+        # Largest first; drop branches dominated by another branch.
+        effs.sort(key=int.bit_count, reverse=True)
+        kept = []
+        for eff in effs:
+            for k in kept:
+                if eff & k == eff:
+                    break
+            else:
+                kept.append(eff)
+        return kept
+
+    def dfs(unc, left):
         if not unc:
             return True
-        if k == 0:
+        if not left or memo.get(unc, -1) >= left:
             return False
-        pc = unc.bit_count()
-        if pc > pref[k]:
+        need = unc.bit_count()
+        if prefix[left] < need:
+            memo[unc] = left
             return False
-        if k == 1:
-            for s, z in zip(sets, sizes):
-                if z < pc:
-                    break
-                if s & unc == unc:
-                    return True
-            return False
-        # Packing bound: elements no two of which share a subset each
-        # need a distinct subset.
-        cand = unc
+        # Packing prune from both ends.
+        u = unc
         c = 0
-        while cand:
+        while u:
             c += 1
-            if c > k:
+            if c > left:
+                memo[unc] = left
                 return False
-            cand &= ~uni[(cand & -cand).bit_length() - 1]
-        if failed.get(unc, -1) >= k:
-            return False
-        need = pc - pref[k - 1]
-        if need < 1:
-            need = 1
-        e = (unc & -unc).bit_length() - 1
-        br = build(e, unc, need)
-        if len(br) > 2:
-            m = unc & ~(1 << e)
-            if m:
-                e2 = (m & -m).bit_length() - 1
-                br2 = build(e2, unc, need)
-                if len(br2) < len(br):
-                    br = br2
-        if len(br) > 1:
-            f0 = br[0]
-            br = [f0] + [f for f in br[1:] if f & f0 != f]
-        for f in br:
-            if dfs(unc & ~f, k - 1):
+            u &= ~compat[(u & -u).bit_length() - 1]
+        u = unc
+        c = 0
+        while u:
+            c += 1
+            if c > left:
+                memo[unc] = left
+                return False
+            u &= ~compat[u.bit_length() - 1]
+        # Branch on subsets covering the lowest (most constrained)
+        # uncovered element; if that branches widely, check the second
+        # uncovered element and branch on whichever is narrower.
+        min_gain = need - prefix[left - 1]
+        if min_gain < 1:
+            min_gain = 1
+        lsb = unc & -unc
+        cands = candidates(lsb.bit_length() - 1, unc, min_gain)
+        if len(cands) > 2:
+            rest = unc ^ lsb
+            if rest:
+                cands2 = candidates((rest & -rest).bit_length() - 1, unc, min_gain)
+                if len(cands2) < len(cands):
+                    cands = cands2
+        for eff in cands:
+            if dfs(unc ^ eff, left - 1):
                 return True
-        if failed.get(unc, -1) < k:
-            failed[unc] = k
+        if memo.get(unc, -1) < left:
+            memo[unc] = left
         return False
 
-    for K in range(lb, ub):
-        if dfs(full, K):
-            return K
+    for k in range(lb, ub):
+        if dfs(full, k):
+            return k
     return ub
 
 
-def solve_bytes(data):
-    a = list(map(int, data.split()))
-    if not a:
-        return b""
+def solve_data(data):
+    nums = list(map(int, data.split()))
+    if not nums:
+        return ""
+    pos = 1
     out = []
-    i = 1
-    for _ in range(a[0]):
-        U = a[i]
-        M = a[i + 1]
-        i += 2
+    for _ in range(nums[0]):
+        U = nums[pos]
+        M = nums[pos + 1]
+        pos += 2
         masks = []
         for _ in range(M):
-            k = a[i]
-            i += 1
-            mask = 0
+            k = nums[pos]
+            pos += 1
+            m = 0
             for _ in range(k):
-                mask |= 1 << a[i]
-                i += 1
-            masks.append(mask)
-        out.append(str(solve_case(U, masks)))
-    return ("\n".join(out) + "\n").encode()
+                m |= 1 << nums[pos]
+                pos += 1
+            masks.append(m)
+        out.append(str(solve_one(U, masks)))
+    return "\n".join(out) + "\n"
 
 
 def main():
-    data = sys.stdin.buffer.read()
-    if data:
-        sys.stdout.buffer.write(solve_bytes(data))
+    data = b""
+    if not sys.stdin.isatty():
+        data = sys.stdin.buffer.read()
+    if data.strip():
+        sys.stdout.write(solve_data(data))
         return
-    # Grader mode: stdin is empty, the batch is the one file in /input
-    # and the answer goes to the matching file in /output.
-    import os
-
-    for name in os.listdir("/input"):
-        if name.endswith(".in"):
-            with open("/input/" + name, "rb") as fh:
-                result = solve_bytes(fh.read())
-            with open("/output/" + name[:-3] + ".out", "wb") as fh:
-                fh.write(result)
-            return
+    in_dir = "/input"
+    out_dir = "/output"
+    if os.path.isdir(in_dir):
+        os.makedirs(out_dir, exist_ok=True)
+        for name in sorted(os.listdir(in_dir)):
+            if name.endswith(".in"):
+                with open(os.path.join(in_dir, name), "rb") as f:
+                    result = solve_data(f.read())
+                with open(os.path.join(out_dir, name[:-3] + ".out"), "w") as f:
+                    f.write(result)
 
 
 if __name__ == "__main__":
